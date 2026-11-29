@@ -6,6 +6,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { Batches } from './batches.mjs';
+import { pickFolder } from './folder-picker.mjs';
+import { closeNativeFolderPicker, warmNativeFolderPicker } from './native-folder-picker.mjs';
 import { Studio } from './studio.mjs';
 import { findProjectsDirectory, reuseWorkbench } from './startup.mjs';
 
@@ -17,27 +19,14 @@ const dataRoot = process.env.H3_WORKBENCH_DATA || path.join(homedir(), 'Library'
 const publicRoot = fileURLToPath(new URL('../public/', import.meta.url));
 const studio = new Studio(dataRoot);
 const workbenchDirectory = fileURLToPath(new URL('../', import.meta.url));
-const batches = new Batches(studio, dataRoot, await findProjectsDirectory(workbenchDirectory));
+const projectsDirectory = await findProjectsDirectory(workbenchDirectory);
+const batches = new Batches(studio, dataRoot, projectsDirectory);
 const staticFiles = new Map([
   ['/', ['index.html', 'text/html; charset=utf-8']],
   ['/app.js', ['app.js', 'text/javascript; charset=utf-8']],
   ['/style.css', ['style.css', 'text/css; charset=utf-8']],
   ['/favicon.ico', ['favicon.ico', 'image/x-icon']],
 ]);
-
-async function pickFolder() {
-  if (process.platform !== 'darwin') throw new Error('请在输入框填入项目目录的完整路径');
-  try {
-    const { stdout } = await exec('osascript', [
-      '-e', 'tell current application to activate',
-      '-e', 'POSIX path of (choose folder with prompt "选择包含 prompts 和 assets 的项目目录")',
-    ]);
-    return stdout.trim();
-  } catch (error) {
-    if (String(error.stderr).includes('(-128)')) return '';
-    throw new Error('无法打开文件夹选择器，请输入项目目录的完整路径');
-  }
-}
 
 async function body(request) {
   let input = '';
@@ -59,7 +48,10 @@ const actions = {
     if (batches.batch?.phase === 'running') throw new Error('批次正在提交，优云窗口已打开');
     return studio.open();
   }),
-  '/api/folder': () => batches.exclusive('选择项目目录', pickFolder),
+  '/api/folder': () => batches.exclusive('等待系统文件夹选择器', () => {
+    const initialDirectory = batches.project ? path.dirname(batches.project.root) : projectsDirectory;
+    return pickFolder(initialDirectory);
+  }),
   '/api/project': data => batches.selectProject(data.root),
   '/api/prepare': data => batches.prepare(data.filenames, data.automatic === true, data.submitIntervalSeconds),
   '/api/confirm': data => batches.launch(data.id),
@@ -136,11 +128,13 @@ async function start() {
     process.exitCode = 1;
   });
   server.listen(port, host, () => {
+    void warmNativeFolderPicker(projectsDirectory);
     console.log('H3 分镜工作台  ' + origin);
     if (openBrowser) void exec('open', [origin]).catch(error => console.error('无法打开浏览器', error.message));
   });
   for (const signal of ['SIGHUP', 'SIGINT', 'SIGTERM']) {
     process.once(signal, () => {
+      closeNativeFolderPicker();
       server.close();
       void studio.close().catch(() => {});
     });

@@ -18,7 +18,7 @@ export class Batches {
 
   state() {
     const project = this.project && {
-      ...this.project,
+      root: this.project.root, name: this.project.name,
       shots: this.project.shots.map(({ parts, fingerprint, ...shot }) => shot),
     };
     const batch = this.batch && {
@@ -87,6 +87,8 @@ export class Batches {
       if (invalid) throw new Error(`${invalid.filename}：${invalid.issues.join('，')}`);
 
       const settings = automatic ? await this.studio.useDefaults() : await this.studio.readSettings();
+      const sync = await this.studio.syncAssets(this.project, progress => { this.operation = progress; });
+      this.operation = '匹配优云素材';
       const names = settings.mode === '全能参考' ? await this.studio.libraryNames(this.project.name) : [];
       const occurrences = new Map();
       for (const name of names) occurrences.set(name, (occurrences.get(name) ?? 0) + 1);
@@ -95,7 +97,8 @@ export class Batches {
         if (settings.mode === '全能参考') {
           if (!shot.refs.length) issues.push('全能参考至少需要一份素材');
           for (const { name } of shot.refs) {
-            const count = occurrences.get(name) ?? 0;
+            const remoteName = Object.hasOwn(sync.aliases, name) ? sync.aliases[name] : name;
+            const count = occurrences.get(remoteName) ?? 0;
             if (count !== 1) issues.push(`${count ? '素材重名' : '素材缺失'}：${name}`);
           }
         } else if (shot.refs.length) {
@@ -112,12 +115,21 @@ export class Batches {
       if (!blocked) {
         this.operation = '正在优云填写首条分镜';
         const [first] = shots;
-        await this.studio.fillShot(this.project.name, first, settings)
+        await this.studio.fillShot(this.project.name, first, settings, sync.aliases)
           .catch(error => { throw new Error(`${first.filename}：${error.message}`); });
         rows[0].points = await this.studio.points();
       }
-      this.batch = { id: randomUUID(), phase: 'prepared', automatic, submitIntervalSeconds, settings, rows };
-      this.message = blocked ? '部分分镜的素材或模式需要处理' : '本批素材已匹配，首条分镜已在优云填写';
+      this.batch = { id: randomUUID(), phase: 'prepared', automatic, submitIntervalSeconds, settings,
+        assetAliases: sync.aliases, rows };
+      const synced = [sync.created ? `已创建素材文件夹「${this.project.name}」` : '',
+        sync.uploaded ? `已上传 ${sync.uploaded} 个缺失素材` : sync.failures.length ? '' : '没有需要补传的素材'].filter(Boolean);
+      if (sync.failures.length) {
+        const reasons = sync.failures.map(({ name, reason }) => `${name}（${reason}）`);
+        synced.push(`待处理素材 ${reasons.join('、')}`);
+        if (sync.uploadError) synced.push(sync.uploadError);
+      }
+      synced.push(blocked ? '部分分镜的素材或模式需要处理' : '本批素材已匹配，首条分镜已在优云填写');
+      this.message = synced.join('。');
     });
   }
 
@@ -169,7 +181,7 @@ export class Batches {
         row.status = 'preparing';
         row.message = '正在设置页面、匹配素材和插入引用';
         const shot = shots.get(row.filename);
-        await this.studio.fillShot(this.project.name, shot, batch.settings);
+        await this.studio.fillShot(this.project.name, shot, batch.settings, batch.assetAliases);
         row.points = await this.studio.points();
         const previousSubmitAt = batch.lastSubmitAt;
         const remaining = previousSubmitAt === undefined

@@ -8,6 +8,10 @@ import { setTimeout as wait } from 'node:timers/promises';
 import { Batches } from '../src/batches.mjs';
 import { digest } from '../src/projects.mjs';
 
+async function assetsAlreadySynced() {
+  return { created: false, uploaded: 0, aliases: {}, failures: [] };
+}
+
 async function createProject(t, name = '混合参考') {
   const temp = await realpath(await mkdtemp(path.join(tmpdir(), 'h3-batch-test-')));
   t.after(() => rm(temp, { recursive: true, force: true }));
@@ -29,6 +33,7 @@ test('one confirmation runs the batch and interrupted submissions require manual
   let active = '';
   const studio = {
     async useDefaults() { return { mode: '全能参考', count: 1 }; },
+    syncAssets: assetsAlreadySynced,
     async libraryNames() { return ['素材.png']; },
     async fillShot(_folder, shot) { active = shot.filename; },
     async points() { return 80; },
@@ -67,6 +72,7 @@ test('spaces clicks in a batch by at least the configured interval', async t => 
   const clicks = [];
   const studio = {
     async useDefaults() { return { mode: '全能参考', count: 1 }; },
+    syncAssets: assetsAlreadySynced,
     async libraryNames() { return ['素材.png']; },
     async fillShot() {},
     async points() { return 80; },
@@ -103,6 +109,7 @@ test('groups confirmed batches by project and preserves the legacy batch after a
   const other = await createProject(t, '我的另一个项目');
   const studio = {
     async useDefaults() { return { mode: '全能参考', count: 1 }; },
+    syncAssets: assetsAlreadySynced,
     async libraryNames() { return ['素材.png']; },
     async fillShot() {},
     async points() { return 80; },
@@ -149,4 +156,33 @@ test('groups confirmed batches by project and preserves the legacy batch after a
   assert.equal(grouped.get('混合参考')[0].rows[0].acceptedCount, 1);
   await restored.selectProject(project);
   assert.equal(restored.batch.id, current);
+});
+
+
+test('synchronizes local assets before matching references and retains converted names for the batch', async t => {
+  const { temp, project, filenames } = await createProject(t);
+  await writeFile(path.join(project, 'assets', '参考.mov'), '');
+  await writeFile(path.join(project, 'prompts', filenames[0]), '参考.mov <Video 1>');
+  const studio = {
+    async useDefaults() { return { mode: '全能参考', count: 1 }; },
+    async syncAssets(local) {
+      assert.deepEqual(local.assets.find(asset => asset.name === '参考.mov'), {
+        name: '参考.mov', kind: 'video', path: path.join(project, 'assets', '参考.mov'),
+      });
+      return { created: true, uploaded: 1, aliases: { '参考.mov': '参考.mp4' }, failures: [] };
+    },
+    async libraryNames() { return ['素材.png', '参考.mp4']; },
+    async fillShot(_folder, shot, _settings, aliases) {
+      assert.equal(shot.refs[0].name, '参考.mov');
+      assert.equal(aliases['参考.mov'], '参考.mp4');
+    },
+    async points() { return 80; },
+  };
+  const batches = new Batches(studio, temp);
+  await batches.selectProject(project);
+  await batches.prepare([filenames[0]], true);
+  assert.deepEqual(batches.batch.rows[0].issues, []);
+  assert.deepEqual(batches.batch.assetAliases, { '参考.mov': '参考.mp4' });
+  assert.match(batches.message, /已上传 1 个缺失素材/);
+  assert.equal(batches.state().project.assets, undefined);
 });

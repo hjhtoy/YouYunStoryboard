@@ -1,5 +1,6 @@
 import path from 'node:path';
 import { chromium } from 'playwright';
+import { syncProjectAssets } from './assets.mjs';
 import { normalized, referenceKinds } from './projects.mjs';
 
 export const studioUrl = 'https://www.compshare.cn/video-studio';
@@ -264,6 +265,11 @@ export class Studio {
     }
   }
 
+  async syncAssets(project, onProgress) {
+    await this.requireStudio();
+    return syncProjectAssets(this.page, studioUrl, project, onProgress);
+  }
+
   async libraryNames(folder) {
     return this.withLibrary(folder, async library => (await library.locator('.library-picker__name').allTextContents()).map(normalized));
   }
@@ -364,7 +370,15 @@ export class Studio {
     await this.editor.press('Escape');
   }
 
-  async fillShot(folder, shot, settings) {
+  async fillShot(folder, shot, settings, aliases = {}) {
+    if (Object.keys(aliases).length) {
+      const mapRef = ref => Object.hasOwn(aliases, ref.name) ? { ...ref, name: aliases[ref.name] } : ref;
+      shot = {
+        ...shot,
+        refs: shot.refs.map(mapRef),
+        parts: shot.parts.map(part => part.ref ? { ref: mapRef(part.ref) } : part),
+      };
+    }
     await this.setDuration(shot.seconds);
     await this.clearEditor();
     if (settings.mode === '全能参考') {

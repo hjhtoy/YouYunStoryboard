@@ -110,12 +110,13 @@ export async function readProject(rawPath) {
   }
   const names = await filesIn(prompts, name => !name.startsWith('.') && /\.txt$/i.test(name));
   names.sort((a, b) => a.localeCompare(b, 'zh-CN', { numeric: true }));
-  const localFiles = (await filesIn(assets, name => !!mediaKind(name))).map(normalized)
-    .sort((a, b) => b.length - a.length);
+  const assetFiles = (await filesIn(assets, name => !name.startsWith('.') && !!mediaKind(name)))
+    .map(filename => ({ name: normalized(filename), path: path.join(assets, filename), kind: mediaKind(filename) }));
+  const localFiles = assetFiles.map(asset => asset.name).sort((a, b) => b.length - a.length);
   const shots = [];
   for (const name of names) {
     const source = await readFile(path.join(prompts, name), 'utf8');
     shots.push(parseShot(name, source, localFiles));
   }
-  return { root, name: normalized(path.basename(root)), shots };
+  return { root, name: normalized(path.basename(root)), shots, assets: assetFiles };
 }

@@ -15,6 +15,15 @@
       <a class="brand" href="/" aria-label="H3 分镜工作台首页"><span class="brand-mark" aria-hidden="true">H3</span><span>分镜工作台</span></a>
       <div class="connection">
         <span id="connection" class="connection-status" role="status">正在连接</span>
+        <label class="skin-control">
+          <span>皮肤</span>
+          <select id="workbench-skin" class="top-button skin-select" aria-label="工作台皮肤">
+            <option value="green">原版绿</option>
+            <option value="blue">蓝白</option>
+            <option value="orange">橘白</option>
+            <option value="purple">渐变紫</option>
+          </select>
+        </label>
         <button type="button" class="top-button" id="open-history">提交历史</button>
         <button type="button" class="top-button" id="open-chrome">打开优云 Chrome</button>
       </div>
@@ -26,7 +35,14 @@
       <form id="project-form" class="project-form">
         <label for="project-path">项目目录</label>
         <div class="path-group">
-          <input id="project-path" name="root" type="text" spellcheck="false" autocomplete="off" placeholder="/本地路径/项目名称" required>
+          <div class="project-path-field" id="project-path-field">
+            <input id="project-path" name="root" type="text" spellcheck="false" autocomplete="off" placeholder="/本地路径/项目名称" required>
+            <button id="toggle-project-history" class="project-history-toggle" type="button" aria-label="历史项目目录" aria-expanded="false" aria-controls="project-directory-history"></button>
+            <div id="project-directory-history" class="project-directory-history" hidden>
+              <p id="project-history-empty" class="project-history-empty">暂无历史目录</p>
+              <ul id="project-history-list" class="project-history-list" aria-label="历史项目目录" hidden></ul>
+            </div>
+          </div>
           <button class="plain-button" type="submit" id="read-project">读取</button>
           <button class="secondary-button" type="button" id="pick-folder">选择文件夹</button>
         </div>
@@ -51,7 +67,7 @@
           <div class="empty-state">
             <div class="empty-mark" aria-hidden="true"><span></span><span></span><span></span></div>
             <h3>选择一个项目文件夹</h3>
-            <p>项目应包含 <code>prompts</code> 和 <code>assets</code>。素材请提前上传到优云素材库的同名文件夹。</p>
+            <p>项目应包含 <code>prompts</code> 和 <code>assets</code>。读取参数时会自动同步素材到优云同名文件夹。</p>
           </div>
         </div>
       </section>

@@ -1,11 +1,31 @@
 const get = id => document.getElementById(id);
+const skin = get('workbench-skin');
+const skinStorageKey = 'h3-workbench-skin';
+try {
+  const savedSkin = localStorage.getItem(skinStorageKey);
+  if (Array.from(skin.options).some(option => option.value === savedSkin)) skin.value = savedSkin;
+} catch {
+  // The page can still switch skins when browser storage is unavailable.
+}
+document.documentElement.dataset.skin = skin.value;
+skin.addEventListener('change', () => {
+  document.documentElement.dataset.skin = skin.value;
+  try { localStorage.setItem(skinStorageKey, skin.value); } catch {}
+});
+
 const ui = {
   path: get('project-path'), projectForm: get('project-form'), picker: get('pick-folder'), read: get('read-project'),
+  pathField: get('project-path-field'), projectHistoryToggle: get('toggle-project-history'),
+  projectHistory: get('project-directory-history'), projectHistoryList: get('project-history-list'),
+  projectHistoryEmpty: get('project-history-empty'),
   chrome: get('open-chrome'), connection: get('connection'), feedback: get('feedback'), shots: get('shots'),
   summary: get('shots-summary'), all: get('select-all'), allControl: get('all-control'), parameters: get('parameter-content'),
   progress: get('batch-progress'), progressCount: get('batch-progress-count'), progressBar: get('batch-progress-bar'),
   progressDetail: get('batch-progress-detail'), historyDialog: get('history-dialog'), historyContent: get('history-content'),
 };
+const projectHistoryKey = 'h3-workbench-project-history';
+let recentProjects = null;
+try { recentProjects = parseProjectHistory(localStorage.getItem(projectHistoryKey)); } catch {}
 const selected = new Set();
 let mode = 'default';
 let intervalValue = null;
@@ -50,6 +70,60 @@ function pendingButton(label) {
   return node;
 }
 
+function parseProjectHistory(stored) {
+  try {
+    const entries = JSON.parse(stored);
+    return Array.isArray(entries) ? entries.filter(project =>
+      typeof project?.root === 'string' && project.root && typeof project.name === 'string' && project.name) : null;
+  } catch { return null; }
+}
+
+function saveProjectHistory(projects) {
+  recentProjects = projects;
+  try { localStorage.setItem(projectHistoryKey, JSON.stringify(projects)); } catch {}
+  if (!ui.projectHistory.hidden) renderProjectHistory();
+}
+
+function rememberProject({ root, name }) {
+  saveProjectHistory([{ root, name }, ...(recentProjects ?? []).filter(project => project.root !== root)]);
+}
+
+function renderProjectHistory() {
+  const rows = (recentProjects ?? []).map((project, index) => {
+    const choice = button('', 'project-history-choice', () => {
+      setProjectHistoryOpen(false);
+      ui.path.value = project.root;
+      if (state.project?.root === project.root) {
+        rememberProject(project);
+        ui.path.focus();
+        return;
+      }
+      void act('读取项目', () => loadProject(project.root));
+    });
+    if (state.project?.root === project.root) choice.setAttribute('aria-current', 'true');
+    choice.append(element('strong', '', project.name), element('small', '', project.root));
+    const remove = button('删除', 'project-history-delete', () => {
+      saveProjectHistory(recentProjects.filter(item => item.root !== project.root));
+      const choices = ui.projectHistoryList.querySelectorAll('.project-history-choice');
+      (choices[Math.min(index, choices.length - 1)] ?? ui.projectHistoryToggle).focus();
+    });
+    remove.setAttribute('aria-label', `删除 ${project.name} 的目录记录`);
+    const row = element('li', 'project-history-row');
+    row.append(choice, remove);
+    return row;
+  });
+  ui.projectHistoryList.replaceChildren(...rows);
+  ui.projectHistoryList.hidden = !rows.length;
+  ui.projectHistoryEmpty.hidden = !!rows.length;
+}
+
+function setProjectHistoryOpen(open) {
+  if (open && ui.projectHistoryToggle.disabled) return;
+  if (open) renderProjectHistory();
+  ui.projectHistory.hidden = !open;
+  ui.projectHistoryToggle.setAttribute('aria-expanded', String(open));
+}
+
 async function request(url, data) {
   const headers = { 'X-H3-Workbench': '1' };
   const options = { headers };
@@ -63,6 +137,12 @@ async function request(url, data) {
   return result;
 }
 
+async function loadProject(root) {
+  const { project } = await request('/api/project', { root });
+  ui.path.value = project.root;
+  rememberProject(project);
+}
+
 async function refresh() {
   try {
     const next = await request('/api/state');
@@ -73,6 +153,7 @@ async function refresh() {
         if (next.project) ui.path.value = next.project.root;
       }
       state = next;
+      if (next.project && recentProjects === null) rememberProject(next.project);
       render();
     } else if (state.batch?.phase === 'running') {
       renderBatchProgress(state.batch);
@@ -144,8 +225,10 @@ function render() {
   ui.connection.className = `connection-status ${connection ?? ''}`;
   ui.chrome.textContent = ['ready', 'login'].includes(connection) ? '切换到优云 Chrome' : '打开优云 Chrome';
   ui.chrome.disabled = disabled;
-  ui.read.disabled = ui.path.disabled = ui.picker.disabled = disabled || batch?.phase === 'paused';
-  ui.feedback.textContent = error || busy || operation || message || '';
+  ui.read.disabled = ui.path.disabled = ui.picker.disabled = ui.projectHistoryToggle.disabled =
+    disabled || batch?.phase === 'paused';
+  if (ui.projectHistoryToggle.disabled && !ui.projectHistory.hidden) setProjectHistoryOpen(false);
+  ui.feedback.textContent = error || operation || busy || message || '';
   ui.feedback.hidden = !ui.feedback.textContent;
   ui.feedback.classList.toggle('error', !!error);
 
@@ -295,9 +378,13 @@ function renderParameters(batch, disabled) {
         filenames: [...selected], automatic: mode === 'default', submitIntervalSeconds,
       }));
     };
-    const preparing = busy === '读取参数并匹配素材' || ['匹配优云素材', '正在优云填写首条分镜'].includes(state.operation);
+    const syncing = state.operation?.startsWith('正在同步优云素材');
+    const preparing = busy === '读取参数并匹配素材' || syncing ||
+      ['匹配优云素材', '正在优云填写首条分镜'].includes(state.operation);
+    const preparationLabel = syncing ? '正在同步素材…'
+      : state.operation === '正在优云填写首条分镜' ? '正在填写首条分镜…' : '正在匹配素材…';
     actions.append(preparing
-      ? pendingButton(state.operation === '正在优云填写首条分镜' ? '正在填写首条分镜…' : '正在匹配素材…')
+      ? pendingButton(preparationLabel)
       : studioAction('读取参数并匹配素材', prepare, disabled || !selected.size));
   } else {
     const config = batch.settings;
@@ -416,12 +503,35 @@ get('close-history').addEventListener('click', () => ui.historyDialog.close());
 ui.projectForm.addEventListener('submit', event => {
   event.preventDefault();
   const root = ui.path.value;
-  act('读取项目', () => request('/api/project', { root }));
+  act('读取项目', () => loadProject(root));
 });
-ui.picker.addEventListener('click', () => act('等待选择文件夹', async () => {
+ui.picker.addEventListener('click', () => act('等待系统文件夹选择器', async () => {
   const { result } = await request('/api/folder', {});
-  if (result) await request('/api/project', { root: result });
+  if (result) await loadProject(result);
 }));
+ui.projectHistoryToggle.addEventListener('click', () => setProjectHistoryOpen(ui.projectHistory.hidden));
+ui.pathField.addEventListener('keydown', event => {
+  if (event.key === 'Escape' && !ui.projectHistory.hidden) {
+    event.preventDefault();
+    setProjectHistoryOpen(false);
+    ui.projectHistoryToggle.focus();
+  } else if (event.key === 'ArrowDown' && event.target === ui.path && !ui.projectHistoryToggle.disabled) {
+    event.preventDefault();
+    setProjectHistoryOpen(true);
+    (ui.projectHistoryList.querySelector('button') ?? ui.projectHistoryToggle).focus();
+  }
+});
+ui.pathField.addEventListener('focusout', event => {
+  if (event.relatedTarget && !ui.pathField.contains(event.relatedTarget)) setProjectHistoryOpen(false);
+});
+document.addEventListener('pointerdown', event => {
+  if (!ui.projectHistory.hidden && !ui.pathField.contains(event.target)) setProjectHistoryOpen(false);
+});
+window.addEventListener('storage', event => {
+  if (event.key !== projectHistoryKey) return;
+  recentProjects = parseProjectHistory(event.newValue);
+  if (!ui.projectHistory.hidden) renderProjectHistory();
+});
 ui.chrome.addEventListener('click', openChrome);
 ui.all.addEventListener('change', () => {
   for (const shot of state.project.shots.filter(item => !item.issues.length)) {
